@@ -5740,6 +5740,7 @@ fn a_notched_strip_s_edges_are_rounded_with_one_piece_left_out() {
 /// the fold (towards the edge) and before it. The depth it takes at `u` from the foot is `u` for a
 /// chamfer and `s - sqrt(s^2 - u^2)` for a round; the first is the integral of the depth times
 /// `u - c` from `c` to `s`, the second that of the depth times `c - u` from 0 to `c`.
+#[allow(clippy::disallowed_methods)] // closed-form oracle, not ops geometry
 fn taken_past_fold(s: f64, c: f64, chamfer: bool) -> [f64; 2] {
     use std::f64::consts::PI;
     // the depth's integral and that of the depth times u, over the whole width
@@ -5902,6 +5903,7 @@ fn an_upright_edge_s_round_stops_under_an_upright_step_and_runs_up_a_drafted_one
 /// it: the chamfer of 5 ends on both. At `t` past the flat it takes `3 - t` for each unit of width,
 /// and the top there is `20 - sqrt(400 - t^2)` higher.
 #[test]
+#[allow(clippy::disallowed_methods)] // closed-form oracle, not ops geometry
 fn an_upright_edge_s_chamfer_runs_up_a_round_rise_beside_the_corner() {
     use solidcore_ops::sweep::{extrude, Curve, DraftCorner};
     all_fixes();
