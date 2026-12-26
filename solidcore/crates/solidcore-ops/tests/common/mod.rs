@@ -152,7 +152,7 @@ pub fn wall_angle(k: &Kernel, b: &Brep, e: EdgeId, p: Vec3) -> f64 {
     det::atan2(n.cross(m).length(), n.dot(m).abs())
 }
 
-/// `a` and `b` combined by `op` as the application combines them: a contact read one way is read
+/// `a` and `b` combined by `op` much as the application does: a contact read one way is read
 /// the other way where the check refuses the result.
 pub fn settled(
     a: &Body,

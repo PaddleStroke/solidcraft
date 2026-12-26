@@ -2041,7 +2041,7 @@ fn a_hole_whose_axis_misses_an_equal_crossing_holes_by_a_hair_cuts() {
 
 /// #38419: a box over the foot of a tube, its one side a gap g inside the wall of the bore, whose
 /// two rims are rounded. The side meets the lower round in two branches that end on the rim
-/// 2√(2 r g) apart, 0.005 to 0.006 mm here. The trace of one was ended on the other's end, the
+/// 2√(2 r g) apart, 0.005 to 0.006 mm for a gap of a millionth. The trace of one was ended on the other's end, the
 /// cut line was left open, and the cut gave the whole tube back. The box shares with the tube,
 /// at each height, the part between the box's two sides of the ring from the bore to the
 /// outside; over the round, `size` high, the bore's radius is r + size (1 − sin θ) at
