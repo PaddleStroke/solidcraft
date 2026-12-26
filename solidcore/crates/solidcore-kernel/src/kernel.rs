@@ -277,6 +277,33 @@ impl TraceEnds {
     }
 }
 
+/// How an intersection leaves the pieces a domain side, such as a seam, cuts the crossing of two
+/// nearly touching surfaces into (not upstream, tangency-labs/solidcraft#39711): as they were
+/// traced, or joined where they meet at the side. A boolean asks for the second only after the
+/// first gave a result in doubt ([`Kernel::with_side_pieces`]). A clone notes into the same
+/// record, as [`TraceEnds`]'s does.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SidePieces {
+    joined: bool,
+    /// Whether pieces were left as traced that would be joined; `None` where nobody asks.
+    left: Option<Arc<AtomicBool>>,
+}
+
+impl SidePieces {
+    /// Whether anything is to be looked for: they are joined, or somebody asks.
+    pub(crate) fn wanted(&self) -> bool {
+        self.joined || self.left.is_some()
+    }
+
+    /// Whether pieces that `differ` once joined are joined. Notes them where they are not.
+    pub(crate) fn join(&self, differ: bool) -> bool {
+        if let (false, true, Some(left)) = (self.joined, differ, &self.left) {
+            left.store(true, Ordering::Relaxed);
+        }
+        self.joined
+    }
+}
+
 /// Which ends of a cut crossing curve an intersection turns onto its branch where the curve was
 /// split at a point the two surfaces touch in, and how its UV curves follow (not upstream,
 /// tangency-labs/solidcraft#30928, #40041). Some joins of a torus and a cylinder that touches it
@@ -745,6 +772,9 @@ pub struct Caches {
     /// end point it stops just short of, and whether one was left short
     /// ([`Kernel::with_trace_ends_closed`]). Crate-private: not a kernel option.
     pub(crate) trace_ends: TraceEnds,
+    /// Not upstream (tangency-labs/solidcraft#39711): whether the pieces a seam cuts a crossing
+    /// into are joined ([`Kernel::with_side_pieces`]). Crate-private: not a kernel option.
+    pub(crate) side_pieces: SidePieces,
     /// Not upstream (tangency-labs/solidcraft#36480): how the intersections read a contact that
     /// could be a touching line or a narrow coincident strip, and what they read
     /// ([`Kernel::set_contact_readings`]).
@@ -774,6 +804,7 @@ impl Default for Caches {
             no_rim_reach: Cell::new(false),
             took_rim_reach: Cell::new(false),
             trace_ends: TraceEnds::default(),
+            side_pieces: SidePieces::default(),
             contacts: ContactReadings::default(),
         }
     }
@@ -800,6 +831,7 @@ impl Caches {
             touching_wall_rules: Cell::new(self.touching_wall_rules.get()),
             no_rim_reach: Cell::new(self.no_rim_reach.get()),
             trace_ends: self.trace_ends.clone(),
+            side_pieces: self.side_pieces.clone(),
             contacts: self.contacts.clone(),
             ..Self::default()
         };
@@ -3831,6 +3863,25 @@ impl Kernel {
         let out = f(self);
         self.caches.trace_ends = held;
         (out, left_short.load(Ordering::Relaxed))
+    }
+
+    /// Runs `f` with the pieces a seam cuts the crossing of two nearly touching surfaces into
+    /// `joined`, or left as they were traced, and gives with its result whether any were left that
+    /// would be joined; then restores the previous mode (tangency-labs/solidcraft#39711).
+    pub fn with_side_pieces<T>(
+        &mut self,
+        joined: bool,
+        f: impl FnOnce(&mut Kernel) -> T,
+    ) -> (T, bool) {
+        let left = Arc::default();
+        let pieces = SidePieces {
+            joined,
+            left: Some(Arc::clone(&left)),
+        };
+        let held = std::mem::replace(&mut self.caches.side_pieces, pieces);
+        let out = f(self);
+        self.caches.side_pieces = held;
+        (out, left.load(Ordering::Relaxed))
     }
 
     /// Whether this kernel runs a refused round's second try ([`Self::with_trace_ends_closed`]).

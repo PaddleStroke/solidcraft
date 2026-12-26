@@ -10370,6 +10370,240 @@ fn a_plane_a_hair_below_a_large_toruss_top_cuts_its_ring() {
     assert_eq!(left.counts().unwrap()[0], 1);
 }
 
+/// What is wrong with the two intersections, the cut and the join of a ring (`major`, `minor`, about Z
+/// at the origin, then turned) and a `round` body of volume `whole`, out of which `sliver` of the
+/// ring stands.
+#[allow(clippy::disallowed_methods)] // the tests' closed form, not ops computing geometry
+fn ring_in_round(
+    (major, minor): (f64, f64),
+    turn: Option<[[f64; 4]; 4]>,
+    round: &dyn Fn() -> Body,
+    whole: f64,
+    sliver: f64,
+) -> Vec<String> {
+    let ring = 2.0 * PI.powi(2) * major * minor * minor;
+    let mut wrong = Vec::new();
+    for (what, op, ring_first, want) in [
+        ("round in ring", BooleanOp::Intersect, false, ring - sliver),
+        ("ring in round", BooleanOp::Intersect, true, ring - sliver),
+        ("cut", BooleanOp::Subtract, false, whole - ring + sliver),
+        ("join", BooleanOp::Union, false, whole + sliver),
+    ] {
+        let name = format!("{major} {minor} {turn:?} {sliver} {what}");
+        let torus = solidcore_ops::make_torus([0.0; 3], major, minor).unwrap();
+        if let Some(turn) = &turn {
+            torus.transform(turn).unwrap();
+        }
+        let (first, second) = if ring_first {
+            (torus, round())
+        } else {
+            (round(), torus)
+        };
+        match boolean(first, second, op) {
+            Ok(Some(got)) => {
+                let off = volume(&got) - want;
+                let report = got.check(CheckLevel::All).unwrap();
+                if !report.is_valid() {
+                    wrong.push(format!("{name}: refused, {off} off, {}", report.text));
+                } else if off.abs() > 1e-2 * sliver {
+                    wrong.push(format!("{name}: {off} off"));
+                }
+            }
+            other => wrong.push(format!("{name}: refused, {:?}", other.err())),
+        }
+    }
+    wrong
+}
+
+/// solidcraft#39711: a ring in a ball that touches it from inside all round, but for the ball's
+/// centre a hair off the ring's axis. On the far side a thin sliver of the ring stands out of the
+/// ball, 120 mm long and 0.01 mm high for the first. The ring's seams cut the crossing round it into
+/// arcs. The second seam cut 0.005 mm off a tip, and that piece was made a touching point; or two arcs,
+/// each traced on its own, ended up to 0.001 mm apart at a tip. Either way the crossing did not close,
+/// and the intersection was the whole ball or the whole ring, with no message.
+///
+/// The sliver is the integral, over the angle about the ring's axis and the height, of
+/// (rt^2 - rb^2) / 2, where the ring's tube at rt lies beyond the ball at rb (Gauss, 160,000 points).
+/// The turned rings are the first one, turned about (1, 2, 3) or X: the ball's centre is the same, so
+/// it lies elsewhere from the ring's axis and plane, and the sliver differs.
+#[test]
+#[allow(clippy::disallowed_methods)] // the test's closed form, not ops computing geometry
+fn a_ring_a_hair_off_the_axis_of_the_ball_round_it_is_cut_where_its_seams_lie() {
+    all_fixes();
+    let issue = [
+        -0.042_549_014_899_300_31,
+        0.026_259_880_637_564_226,
+        0.023_808,
+    ];
+    let turned =
+        |axis, angle| Some(solidcore_ops::affine::rotation([0.0; 3], axis, angle).unwrap());
+    let (skew, x) = ([1.0, 2.0, 3.0], [1.0, 0.0, 0.0]);
+    let (back, forth) = ([0.0, -0.01, 0.0], [0.0, 0.01, 0.0]);
+    let mut wrong = Vec::new();
+    for (ring, centre, radius, turn, sliver) in [
+        ((45.0, 15.0), back, 60.0, None, 0.884_297_733),
+        ((45.0, 15.0), forth, 60.0, None, 0.884_297_733),
+        ((58.0, 12.0), issue, 70.0, None, 9.810_945_786),
+        (
+            (220.665, 99.953),
+            [0.0, -0.0216, 0.0],
+            320.618,
+            None,
+            40.426_865_828,
+        ),
+        ((45.0, 15.0), back, 60.0, turned(skew, 0.2), 0.882_981_433),
+        ((45.0, 15.0), back, 60.0, turned(skew, 1.4), 0.878_636_994),
+        ((45.0, 15.0), back, 60.0, turned(skew, 2.4), 0.663_594_675),
+        ((45.0, 15.0), back, 60.0, turned(x, 0.4), 0.781_723_463),
+    ] {
+        let ball = 4.0 / 3.0 * PI * f64::powi(radius, 3);
+        let round = || make_sphere(centre, radius).unwrap();
+        wrong.extend(ring_in_round(ring, turn, &round, ball, sliver));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// solidcraft#39711: the same ring in a tube. The tube's axis is a hair off the ring's, and leans to
+/// it by 1e-4 in the last three. The slivers are the integral of (rt^2 - rb^2) / 2, as for the ball.
+#[test]
+#[allow(clippy::disallowed_methods)] // the test's closed form, not ops computing geometry
+fn a_ring_a_hair_off_the_axis_of_the_tube_round_it_is_cut_where_its_seams_lie() {
+    all_fixes();
+    let mut wrong = Vec::new();
+    for (ring, at, height, lean, sliver) in [
+        ((45.0, 15.0), [0.0, -0.01, 0.0], 60.0, 0.0, 0.765_878_535),
+        ((150.0, 50.0), [0.0, -0.01, 0.0], 150.0, 0.0, 4.661_301_459),
+        ((45.0, 15.0), [0.0, -0.01, 0.0], 60.0, 1e-4, 0.765_857_271),
+        ((45.0, 15.0), [0.0, 0.01, 0.0], 60.0, 1e-4, 0.765_857_271),
+        ((58.0, 12.0), [-0.04, 0.03, 0.0], 48.0, 1e-4, 8.930_936_964),
+    ] {
+        let radius: f64 = ring.0 + ring.1;
+        let round = || {
+            let base = [at[0], at[1], -0.5 * height];
+            let tube = solidcore_ops::make_cylinder(base, radius, height).unwrap();
+            let turn = solidcore_ops::affine::rotation(at, [1.0, 0.0, 0.0], lean).unwrap();
+            tube.transform(&turn).unwrap();
+            tube
+        };
+        let whole = PI * radius * radius * height;
+        wrong.extend(ring_in_round(ring, None, &round, whole, sliver));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// solidcraft#39711: a sliver 0.0016 mm high that is kept with the crossing left as it is traced, and
+/// lost with its pieces joined at the ring's seam: the first body stands.
+#[test]
+#[allow(clippy::disallowed_methods)] // the test's closed form, not ops computing geometry
+fn a_ring_whose_sliver_is_kept_as_traced_keeps_it() {
+    all_fixes();
+    let radius = 13.061_723_310_546_348;
+    let ball = 4.0 / 3.0 * PI * f64::powi(radius, 3);
+    let centre = [0.0, -0.001_568_670_062_417_802_6, 1.516_463_230_294_297_5];
+    let round = || make_sphere(centre, radius).unwrap();
+    let wrong = ring_in_round((7.029, 5.871), None, &round, ball, 0.008_251_392);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// solidcraft#39711: slivers near the tolerance, each built right or refused, never a whole operand
+/// with no message. (But the first ring, asked for what of it is in the ball, still keeps its sliver of
+/// 0.0309 mm^3, as before, so that is left out here.)
+/// - A ball 2.9e-4 mm off the ring's axis: the crossing round the sliver turns at its tips in 7.9e-5
+///   mm, too tightly to be followed there, and the intersection was the whole ball, 54501204.56 mm^3.
+/// - A ball 1.9e-3 mm less in radius than the ring's outside: the ring stands out all round.
+/// - A ball 1.1e-4 mm off: the crossing starts where the ball's own seam cuts the ring, 1.1e-4 mm past
+///   the ring's seam, and has to go on starting there. The join was right before.
+/// - A turned ring in a leaning tube, whose sliver is 0.0013 mm high: the crossing bulges 0.02 mm past the
+///   tip a seam cuts, and a curve drawn straight to that tip crosses the seam 0.04 mm short of it.
+#[test]
+#[allow(clippy::disallowed_methods)] // the test's closed form, not ops computing geometry
+fn a_ring_a_hair_off_its_ball_is_right_or_refused() {
+    use cad_geom::plane_geom::PlaneGeom as _;
+    all_fixes();
+    let turn = [
+        [
+            -0.823_460_758_956_271_7,
+            -0.177_226_525_817_970_13,
+            0.538_983_429_249_595_4,
+            0.0,
+        ],
+        [
+            0.209_614_797_055_868_3,
+            -0.977_783_231_175_984_9,
+            -0.001_260_827_616_249_502,
+            0.0,
+        ],
+        [
+            0.527_232_411_100_065_5,
+            0.111_940_660_072_840_05,
+            0.842_315_423_881_142_3,
+            0.0,
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let (radius, height) = (240.341_976_298_066_64_f64, 296.923);
+    let center = [
+        -78.270_226_803_862_53,
+        -16.623_732_996_892_84,
+        -125.052_949_126_080_43,
+    ];
+    let axis = [
+        0.527_215_888_592_739_9,
+        0.111_974_860_262_690_86,
+        0.842_321_219_894_476_2,
+    ];
+    let tube = || {
+        let at = |[x, y, z]: [f64; 3]| solidcore_record::Vec3::new(x, y, z);
+        let x = Plane::from_normal(at(center), at(axis)).unwrap().x;
+        let circle = Curve::Arc {
+            center,
+            axis,
+            reference: [x.x, x.y, x.z],
+            radius,
+            start: 0.6131,
+            end: 0.6131 + TAU,
+        };
+        extrude(&[circle], axis, height, 0.0, DraftCorner::default(), true).unwrap()
+    };
+    let whole = PI * radius * radius * height;
+    for wrong in ring_in_round((133.8, 106.542), Some(turn), &tube, whole, 0.378_532_074) {
+        assert!(wrong.contains(": refused, "), "{wrong}");
+    }
+    for (ring, centre, radius, sliver, right) in [
+        (
+            (184.948, 50.253),
+            [-3.753_010_37e-5, -2.893_726_87e-4, 5.660_921_02e-4],
+            235.201,
+            0.030_891_664,
+            None,
+        ),
+        (
+            (14.54, 1.705),
+            [-1.450_798_96e-6, 7.257_830_03e-7, -4.560_287_88e-8],
+            16.243_119_718_243_697,
+            0.021_652_580,
+            None,
+        ),
+        (
+            (2.175, 1.236),
+            [0.0, -1.116_386_937_8e-4, 0.0],
+            3.410_552_772_050_545,
+            5.382_77e-4,
+            Some("join"),
+        ),
+    ] {
+        let ball = 4.0 / 3.0 * PI * f64::powi(radius, 3);
+        let round = || make_sphere(centre, radius).unwrap();
+        for wrong in ring_in_round(ring, None, &round, ball, sliver) {
+            if ring.0 > 100.0 && wrong.contains("ring in round") {
+                continue;
+            }
+            assert!(wrong.contains(": refused, "), "{wrong}");
+            assert!(right.is_none_or(|op| !wrong.contains(op)), "{wrong}");
+        }
+    }
+}
+
 /// The blind coaxial cut in issue #29913 leaves one connected solid. Its two cylinder walls,
 /// two full discs and top annulus make five faces. Four circles and two cylinder seams make
 /// six edges and put one vertex on each circle.

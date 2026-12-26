@@ -143,7 +143,7 @@ use crate::surface::surface::p2::{
 use crate::surface::surface::Surface;
 use crate::surface::surface_cache::p1::{BezierPatch, SurfaceCache};
 
-mod side_arcs;
+pub(crate) mod side_arcs;
 mod tangent_contacts;
 
 const OP_SING: &str =
@@ -151,6 +151,8 @@ const OP_SING: &str =
 const OP_SET_CACHES: &str =
     "intersect::adv_surface_intersector::AdvSurfaceIntersector::set_surface_caches";
 const OP_LOCAL: &str = "intersect::adv_surface_intersector::AdvSurfaceIntersector::local_solve";
+const OP_INTERIOR: &str =
+    "intersect::adv_surface_intersector::AdvSurfaceIntersector::find_interior_curves";
 const OP_SOLVE: &str = "intersect::adv_surface_intersector::AdvSurfaceIntersector::solve_branch";
 const OP_GAUSS: &str =
     "intersect::adv_surface_intersector::AdvSurfaceIntersector::branch_is_gauss_separate";
@@ -707,6 +709,8 @@ impl<'s, 't, O: SolutionObject + 't> AdvSurfaceIntersector<'s, 't, O> {
         // then rejected (and those start points), with their drop caches; later
         // low-angle start points on them are not traced again.
         let mut rejected_curves: Vec<Curve> = Vec::new();
+        // where a crossing is proved to run, but could not be followed
+        let mut lost: Vec<side_arcs::Place> = Vec::new();
         let mut rejected_caches = DropPointCaches::default();
         // The smallest normal angle worth tracing from: on a transversal loop of radius
         // r between surfaces of relative curvature radius R the normals differ by about
@@ -838,57 +842,41 @@ impl<'s, 't, O: SolutionObject + 't> AdvSurfaceIntersector<'s, 't, O> {
             // a low-angle start point only yields output when it traced a closed
             // loop that is not a single point within tolerance, or an arc of a
             // crossing that is proved to be one ([`side_arcs`])
-            let mut proved_crossing = false;
+            let mut proved_crossing = None;
             let mut keep_curve = if !low_angle_start || self.probation_loop_is_large()? {
                 true
             } else {
-                // `Err`: not proved, so the trace is dropped, as without this
-                let mut proved_arc = || -> Result<Option<Vec<_>>> {
-                    let Some(side) = side_arcs::prove(k, &self.base)? else {
-                        return Ok(None);
-                    };
-                    let known = self.base.is_point_on_curve_cached(
-                        k,
-                        side.found_at(k)?,
-                        &out.curves_3d,
-                        None,
-                        &mut drop_caches,
-                    )?;
-                    if known {
-                        return Ok(None);
+                match side_arcs::find(k, &self.base, &out.curves_3d, &mut drop_caches)? {
+                    side_arcs::Found::Nothing => {}
+                    side_arcs::Found::Lost(place) => lost.push(place),
+                    side_arcs::Found::Arc(arc, place) => {
+                        side_arcs::take_as_trace(&mut self.base, arc);
+                        proved_crossing = Some(place);
                     }
-                    let Some(arc) = side.arc(k)? else {
-                        return Ok(None);
-                    };
-                    let known = side.is_among(k, &arc, &out.curves_3d, &mut drop_caches)?;
-                    Ok((!known).then_some(arc))
-                };
-                let arc = match proved_arc() {
-                    Err(e) if e.is_unported_or_cancelled() => return Err(e),
-                    Err(_) => None,
-                    Ok(arc) => arc,
-                };
-                if let Some(arc) = arc {
-                    side_arcs::take_as_trace(&mut self.base, arc);
-                    proved_crossing = true;
                 }
-                proved_crossing
+                proved_crossing.is_some()
             };
 
             // turn m_vCurvePoints into an intersection curve
             let num_curves = out.curves_3d.len();
             match flush_curve(k, &mut self.base, out) {
                 // an arc no curve can be made of is dropped like one that is not proved
-                Err(e) if proved_crossing && !e.is_unported_or_cancelled() => keep_curve = false,
+                Err(e) if proved_crossing.is_some() && !e.is_unported_or_cancelled() => {
+                    keep_curve = false;
+                }
                 flushed => flushed?,
             }
             self.base.start_point = None;
 
             // the surfaces change sides across a proved crossing, whatever the angle at its
             // first point says
-            if proved_crossing && keep_curve && out.curves_3d.len() > num_curves {
-                if let Some(t @ TsectCurveType::Tangent) = out.curve_types.last_mut() {
-                    *t = TsectCurveType::NearTangent;
+            if let Some(place) = proved_crossing {
+                if keep_curve && out.curves_3d.len() > num_curves {
+                    if let Some(t @ TsectCurveType::Tangent) = out.curve_types.last_mut() {
+                        *t = TsectCurveType::NearTangent;
+                    }
+                } else {
+                    lost.push(place);
                 }
             }
 
@@ -928,6 +916,16 @@ impl<'s, 't, O: SolutionObject + 't> AdvSurfaceIntersector<'s, 't, O> {
                 rejected_curves.push(Curve::from(BSplineCurve::create_degenerate_curve(
                     3, surf_pnt,
                 )?));
+            }
+        }
+
+        // a body cut without a curve the surfaces are known to cross in is wrong
+        for place in lost {
+            if !place.is_on(k, &out.curves_3d, &mut drop_caches)? {
+                return Err(SolidError::intersect(
+                    OP_INTERIOR,
+                    IntersectFailure::Inconsistent("a crossing beside a seam cannot be followed"),
+                ));
             }
         }
 

@@ -318,37 +318,27 @@ pub fn boolean_with(a: Body, b: Body, op: BooleanOp, contract: Contract) -> Resu
         }
         sized_tolerances(k, &mut ca, &mut cb)?;
         matched_tolerances(k, &mut ca, &mut cb)?;
-        let primary_orig_slots = ca
-            .faces()
-            .ids()
-            .next_back()
-            .map_or(0, |f| f.index().saturating_add(1));
-        let witnesses = Witnesses::of(k, &ca, &cb, op, expect)?;
-        let coarser = CoarserTolerance::of([&ca, &cb]);
-        let held = if op == BooleanOp::Union {
-            Held::of(k, &[&ca, &cb], expect)?
+        // the copies only where the pair has a face that the crossing beside a seam is looked for on
+        let again = if expect.solid() && (has_ball_or_ring(&ca)? || has_ball_or_ring(&cb)?) {
+            Some((
+                ca.clone_standing_for_self_keeping_definitions()?,
+                cb.clone_standing_for_self_keeping_definitions()?,
+            ))
         } else {
-            Held::default()
+            None
         };
-        let res = if op == BooleanOp::Union {
-            sm::boolean_union_constrained(k, ca, cb).map(|body| (body, None))
-        } else {
-            sm::boolean_with_empty_crossing_diagnostic(k, ca, cb, operation(op))
+        let done = match again {
+            None => one_try(k, ca, cb, op, expect, contract),
+            Some(again) => {
+                let (first, left) =
+                    k.with_side_pieces(false, |k| one_try(k, ca, cb, op, expect, contract));
+                if left {
+                    with_pieces_joined(k, first, again, op, expect, contract)
+                } else {
+                    first
+                }
+            }
         };
-        let done = finish_or_refute_empty(
-            k,
-            res,
-            witnesses,
-            expect,
-            contract,
-            primary_orig_slots,
-            coarser,
-        )
-        .and_then(|d| held.refute(k, d))
-        .and_then(|d| match held.operands.as_slice() {
-            [a, b] => other_order(k, d, a, b, expect),
-            _ => Ok(d),
-        });
         if let Err(e) = &done {
             if matches!(
                 e.boolean_failure(),
@@ -372,6 +362,116 @@ pub fn boolean_with(a: Body, b: Body, op: BooleanOp, contract: Contract) -> Resu
         (d, _) => d?,
     };
     result(d, Ok(None))
+}
+
+/// Whether a face of `b` lies on a ball or a ring.
+fn has_ball_or_ring(b: &Brep) -> KernelResult<bool> {
+    for &f in b.face_list() {
+        if let Some(surface) = b.face(f)?.surface.as_ref() {
+            if matches!(
+                surface.kind(),
+                SurfaceKind::Sphere(_) | SurfaceKind::Torus(_)
+            ) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The boolean of two operands whose tolerances are matched.
+fn one_try(
+    k: &mut Kernel,
+    ca: Brep,
+    cb: Brep,
+    op: BooleanOp,
+    expect: Expect,
+    contract: Contract,
+) -> KernelResult<Done> {
+    let primary_orig_slots = ca
+        .faces()
+        .ids()
+        .next_back()
+        .map_or(0, |f| f.index().saturating_add(1));
+    let witnesses = Witnesses::of(k, &ca, &cb, op, expect)?;
+    let coarser = CoarserTolerance::of([&ca, &cb]);
+    let held = if op == BooleanOp::Union {
+        Held::of(k, &[&ca, &cb], expect)?
+    } else {
+        Held::default()
+    };
+    let res = if op == BooleanOp::Union {
+        sm::boolean_union_constrained(k, ca, cb).map(|body| (body, None))
+    } else {
+        sm::boolean_with_empty_crossing_diagnostic(k, ca, cb, operation(op))
+    };
+    finish_or_refute_empty(
+        k,
+        res,
+        witnesses,
+        expect,
+        contract,
+        primary_orig_slots,
+        coarser,
+    )
+    .and_then(|d| held.refute(k, d))
+    .and_then(|d| match held.operands.as_slice() {
+        [a, b] => other_order(k, d, a, b, expect),
+        _ => Ok(d),
+    })
+}
+
+/// `first`, a boolean that left the pieces a seam cuts the crossing of two nearly touching surfaces
+/// into as they were traced (#39711). The loop they make may be open, which can lose the crossing
+/// without an error, so `first` is in doubt where it
+/// - was refused, or is a body that is not valid ([`validity_failure`]);
+/// - is empty, or has as many faces as an operand it could be, given back whole.
+///
+/// Then the `operands` are taken again with those pieces joined, and that body is the result where it
+/// is valid. Where that fails, a `first` that may be a whole operand is refused, as one whose
+/// intersection could not be imprinted: a join tries other ways round after most other errors, and
+/// would give that operand back. Every other `first` stands.
+fn with_pieces_joined(
+    k: &mut Kernel,
+    first: KernelResult<Done>,
+    (ca, cb): (Brep, Brep),
+    op: BooleanOp,
+    expect: Expect,
+    contract: Contract,
+) -> KernelResult<Done> {
+    let is_valid = |k: &mut Kernel, b: &Brep| -> KernelResult<bool> {
+        let mut copy = b.clone_standing_for_self_keeping_definitions()?;
+        match validity_failure(k, &mut copy) {
+            Err(e @ (SolidError::Cancelled { .. } | SolidError::OutOfFuel { .. })) => Err(e),
+            checked => Ok(matches!(checked, Ok(None))),
+        }
+    };
+    let may_be_whole = match &first {
+        Err(SolidError::Cancelled { .. } | SolidError::OutOfFuel { .. }) => return first,
+        Err(_) | Ok(Done::Refused(_)) => false,
+        Ok(Done::Empty) => true,
+        Ok(Done::Body(b, _)) => {
+            let faces = b.face_list().len();
+            // (a difference is never the second operand)
+            let whole = ca.face_list().len() == faces
+                || op != BooleanOp::Subtract && cb.face_list().len() == faces;
+            if !whole && is_valid(k, b)? {
+                return first;
+            }
+            whole
+        }
+    };
+    let (second, _) = k.with_side_pieces(true, |k| one_try(k, ca, cb, op, expect, contract));
+    match second {
+        Err(SolidError::Cancelled { .. } | SolidError::OutOfFuel { .. }) => second,
+        Ok(Done::Body(b, outward)) if is_valid(k, &b)? => Ok(Done::Body(b, outward)),
+        Ok(Done::Empty) if matches!(first, Ok(Done::Empty)) => first,
+        _ if may_be_whole => Err(SolidError::boolean(
+            "boolean::api_brep::boolean",
+            BooleanFailure::IntersectionNotImprinted,
+        )),
+        _ => first,
+    }
 }
 
 /// Union copies of two bodies under [`Contract::Closed`]. For a failed radial search at a
