@@ -227,7 +227,7 @@ impl PoleReadings {
 /// not compile, nor does a number that is not a single bit ([`Note::ALL`]). Notes last as long as
 /// one operation and are saved nowhere.
 ///
-/// Changes under way have taken numbers up to `1 << 20`: a new note takes `1 << 21` or above.
+/// Changes under way have taken numbers up to `1 << 21`: a new note takes `1 << 22` or above.
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
 enum Note {
