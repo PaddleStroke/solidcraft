@@ -1601,6 +1601,16 @@ mod imp {
         Brep::extrude(&rect, p(n), depth, 0.0, DraftCorner::default(), true).map_err(|e| failed("mitre", e))
     }
 
+    /// The mitres of a sweep that lie so near the plane halving their corner that a cut on it gives
+    /// the same volume ([`cad_geom::path_corner::MitreCut::near_plane`]).
+    #[derive(Default)]
+    struct NearMitres {
+        /// Whether the sweep has one.
+        seen: bool,
+        /// Whether they are cut on the plane.
+        flat: bool,
+    }
+
     /// What the mitre of the corner between `runs` (the smooth run into it and the one out of it)
     /// takes from the sweep along the run on `side`, where that mitre is no plane: beside an arc
     /// the two runs' walls meet inside the corner on a parabola, an ellipse or a hyperbola, and
@@ -1609,13 +1619,15 @@ mod imp {
     /// it. `None` where the plane is the mitre, and also where the curved one is not known: beside a
     /// free curve (an ellipse or a spline), for a profile not square to the path or one reaching an
     /// arc's centre. The caller cuts on the plane then ([`mitre_cutter`]), which beside a free curve
-    /// still leaves out what lies between the two runs.
+    /// still leaves out what lies between the two runs. `near` says what to do with a mitre that
+    /// near to the plane that both give the same volume.
     fn curved_mitre_cutter(
         runs: Option<(&[crate::PathSeg], &[crate::PathSeg])>,
         side: CornerSide,
         section: &Plane,
         pieces: &[Piece],
         lead: f64,
+        near: &mut NearMitres,
     ) -> Result<Option<Brep>> {
         let Some(corner) = runs.and_then(|(before, after)| PathCorner::new(before, after)).filter(|c| c.is_square(section, side)) else {
             return Ok(None);
@@ -1624,6 +1636,10 @@ mod imp {
         let (inward, axis) = (corner.inward(side), corner.axis());
         let reach = SectionReach { inner: reach(inward), outer: reach(-inward), up: reach(axis), down: reach(-axis) };
         let Some(cut) = corner.cut(side, &reach, lead) else { return Ok(None) };
+        near.seen |= cut.near_plane;
+        if cut.near_plane && near.flat {
+            return Ok(None);
+        }
         let outline = cut.outline.segs.iter().map(|s| curve(&cut.plane, s)).collect::<Result<Vec<_>>>()?;
         Brep::extrude(&outline, p(cut.direction), cut.height, 0.0, DraftCorner::default(), true).map(Some).map_err(|e| failed("mitre", e))
     }
@@ -1930,10 +1946,33 @@ mod imp {
     /// equally far from the path's two sides ([`curved_mitre_cutter`]). Only moving
     /// along the path, the profile is the same at the corner in both runs, which meet there.
     ///
+    /// Two arcs can have a mitre so near the plane that a boolean fails on it. A sweep that failed
+    /// is made once more with those of its mitres cut on the plane, which gives the same volume
+    /// ([`NearMitres`]); any other failure stays.
+    ///
     /// History: the start cap is the face in the profile's plane, the end cap the face in its
     /// plane at the path's end; each wall comes from the profile segment it is swept from, found
     /// on the first run's start or half-way along each run.
     fn cornered(plane: &Plane, pieces: &[Piece], path: &[crate::PathSeg], runs: &[std::ops::Range<usize>], translate: bool) -> Result<Body> {
+        let mut near = NearMitres::default();
+        match cornered_with(plane, pieces, path, runs, translate, &mut near) {
+            Err(e @ (KernelError::Wrapper { .. } | KernelError::Failed(_))) if near.seen => {
+                near.flat = true;
+                cornered_with(plane, pieces, path, runs, translate, &mut near).map_err(|_| e)
+            }
+            made => made,
+        }
+    }
+
+    /// [`cornered`], its mitres near the plane as `near` says.
+    fn cornered_with(
+        plane: &Plane,
+        pieces: &[Piece],
+        path: &[crate::PathSeg],
+        runs: &[std::ops::Range<usize>],
+        translate: bool,
+        near: &mut NearMitres,
+    ) -> Result<Body> {
         let start = path.first().map(seg_ends).transpose()?.map(|(a, _)| a).ok_or_else(|| KernelError::Invalid("empty path".into()))?;
         // How far the profile reaches from the path.
         let reach = pieces
@@ -2022,14 +2061,14 @@ mod imp {
                 let lead = usize::from(pre > 0.0);
                 inside.extend(segment_seeds(&from, pieces, &route, lead..lead + segs.len(), false));
                 if let Some(m) = entry {
-                    let cut = match curved_mitre_cutter(run_before.map(|b| (b, segs)), CornerSide::After, &pose, pieces, pre)? {
+                    let cut = match curved_mitre_cutter(run_before.map(|b| (b, segs)), CornerSide::After, &pose, pieces, pre, near)? {
                         Some(cut) => cut,
                         None => mitre_cutter(pose.origin, pose.x, pose.y, pieces, m.at, -t0, -m.normal, m.axis, pre, arc_spec(first))?,
                     };
                     piece = combined(&piece, &cut, solidcraft_smlib::BooleanOp::Subtract, "sweep mitre")?;
                 }
                 if let Some(m) = exit {
-                    let cut = match curved_mitre_cutter(run_after.map(|a| (segs, a)), CornerSide::Before, &exit_pose, pieces, post)? {
+                    let cut = match curved_mitre_cutter(run_after.map(|a| (segs, a)), CornerSide::Before, &exit_pose, pieces, post, near)? {
                         Some(cut) => cut,
                         None => mitre_cutter(exit_pose.origin, exit_pose.x, exit_pose.y, pieces, m.at, t1, m.normal, m.axis, post, arc_spec(last))?,
                     };

@@ -287,10 +287,12 @@ for walls of straight lines or of whole circles. A wall thicker than the
 radius of a curve it follows on the inside is refused. Spline walls follow the exact offset
 within 0.0001 mm.
 
-**Sweep** mitres the sharp corners of its path. Where lines and arcs of one plane meet, the walls
-of a profile drawn square to the path meet on the inside of the corner as far as the profile
-reaches. Beside an ellipse or a spline the two runs are cut on the plane that halves the corner
-instead, without a message, so a profile on the inside of the corner loses a little volume there.
+**Sweep** mitres the sharp corners of its path. Where lines and arcs of one plane meet, the two
+runs of a solid sweep are cut where their walls meet, if the profile is drawn square to the path.
+Beside a curve they are still cut on the plane that halves the corner, without a message, in these
+cases: an ellipse or a spline, a twisted or scaled sweep, a sweep with guide rails, a surface sweep
+and a profile that reaches the centre of an arc. On the inside of the corner such a sweep can lose
+a little volume.
 
 Editing an extrusion retains its signed distances, From/To Object inputs, taper expressions
 and explicit body targets. Revolve edits retain world, sketch, explicit-line and model-edge or face axes, both
