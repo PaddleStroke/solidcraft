@@ -2154,8 +2154,9 @@ fn a_box_side_a_hair_inside_a_bore_with_rounded_rims_combines() {
 /// #38419: a box whose side stands a gap g inside the wall of a bore with a chamfered rim. The
 /// side meets the chamfer in two branches that end on the rim 2√(2 r g) apart, 0.0055 to
 /// 0.0086 mm here, and the wall in a line that ends on the rim between them. That third point
-/// joined whichever of the two rounding made the nearer, so the angle of the bore's seam decided
-/// between the right body, a refusal and the whole tube. At each height the box shares with the
+/// joins whichever of the two rounding makes the nearer, so the angle of the bore's seam decided
+/// between the right body, a refusal and the whole tube. Where that fails, it is now done again
+/// with the point in the place of both. At each height the box shares with the
 /// tube the segments that its side cuts off the outside and off the bore, the one less the other;
 /// over a chamfer the bore's radius grows by the height past the chamfer's edge.
 #[test]
@@ -2284,7 +2285,7 @@ fn a_box_side_a_hair_inside_a_chamfered_bore_does_not_depend_on_the_seam() {
                 (BooleanOp::Subtract, whole - shared),
                 (BooleanOp::Intersect, shared),
             ] {
-                let made = boolean(tube.copy().unwrap(), tool.copy().unwrap(), op);
+                let made = common::settled(&tube, &tool, op);
                 let made = made.unwrap_or_else(|e| panic!("{bore} {seam} {op:?}: {e:?}"));
                 let made = made.unwrap();
                 let report = made.check(CheckLevel::All).unwrap();
@@ -2297,6 +2298,57 @@ fn a_box_side_a_hair_inside_a_chamfered_bore_does_not_depend_on_the_seam() {
             }
         }
     }
+}
+
+/// #38419, #37299: a box whose side stands 1.2e-6 mm inside the wall of a bore with chamfered
+/// rims, the box on the bore's side of it. What the box shares with the tube lies on both sides
+/// of the bore, 0.007 mm apart along its wall, and comes out as one body, as designs were saved.
+/// Reading the touch between the two crossings in the place of both makes two, so that is
+/// tried only where this fails. At each height the two hold the box's section less the bore's; over
+/// a chamfer the bore's radius grows by the height past the chamfer's edge.
+#[test]
+#[allow(clippy::disallowed_methods)] // the test's closed form
+fn a_box_side_a_hair_inside_a_bore_leaves_its_two_sides_joined() {
+    all_fixes();
+    let (bore, chamfer): (f64, f64) = (5.002790573655601, 1.0005581147311202);
+    let cylinder = |radius, foot, height| {
+        through_record(&solidcore_ops::make_cylinder([0.0, 0.0, foot], radius, height).unwrap())
+    };
+    let hole = cylinder(bore, -45.0, 50.0);
+    let tube = boolean(
+        cylinder(8.504743975214522, -40.0, 40.0),
+        hole,
+        BooleanOp::Subtract,
+    );
+    let tube = through_record(&tube.unwrap().unwrap());
+    let rims = [-40.0, 0.0].map(|z| common::edge_at(&tube, [-bore, 0.0, z]));
+    let sizes = [chamfer; 2];
+    blend(&tube, Blend::Chamfer, &rims, &sizes, &[], Corners::Filled).unwrap();
+    let tube = through_record(&tube);
+    let corner = [-6.2954859336358435, 2.3238208790412536, -37.99944188526888];
+    let size = [12.590971867271687, 2.678968536391457, 37.49916282790332];
+    let tool = through_record(&make_box(corner, size).unwrap());
+    let made = common::settled(&tube, &tool, BooleanOp::Intersect)
+        .unwrap()
+        .unwrap();
+
+    // half of a disc's part from its middle to `y`
+    let half = |y: f64, r: f64| 0.5 * (y * (r * r - y * y).sqrt() + r * r * (y / r).asin());
+    let steps = 40_000;
+    let step = size[2] / f64::from(steps);
+    let want: f64 = (0..steps)
+        .map(|i| {
+            let depth = -corner[2] - (f64::from(i) + 0.5) * step;
+            let r = bore + (chamfer - depth).max(0.0);
+            let disc = half(corner[1] + size[1], r) - half(corner[1], r);
+            (size[0] * size[1] - 2.0 * disc) * step
+        })
+        .sum();
+    let report = made.check(CheckLevel::All).unwrap();
+    assert!(report.is_valid(), "{}", report.text);
+    let got = volume(&made);
+    assert!(near(got, want), "{got}, closed form {want}");
+    assert_eq!(made.solid_count().unwrap(), 1);
 }
 
 /// A hole of radius 1 along y beside a hole of radius 2.5 along z, its axis 3.5 − ε from the
