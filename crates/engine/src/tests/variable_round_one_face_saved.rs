@@ -93,6 +93,7 @@ fn copies_follow_the_height() {
 /// A notch cut through the round, with a chamfer on its edge that also takes a corner off the
 /// round. The part was kept as saved and no longer followed its height. The notch's wall goes
 /// through the axis, so the straight edge meets the round squarely and the chamfer has its size.
+/// The round starts 45 degrees from that wall, so none of its faces ends there.
 #[test]
 fn a_notch_through_a_variable_round_saved_by_0_73_0_follows_the_height() {
     both_ways(notch_follows_the_height);
@@ -111,16 +112,13 @@ fn notch_follows_the_height() {
 }
 
 /// The same with the notch's wall 4 mm off the axis (#37207): 0.73.0 took 27 % too much along the
-/// straight upright edge. That chamfer is refused now, which says why and what works instead, and
-/// the part is kept as it was saved.
+/// straight upright edge. That chamfer is refused now, which says what fits and what works instead,
+/// and the part is kept as it was saved.
 #[test]
 fn a_notch_beside_the_axis_saved_too_wide_by_0_73_0_is_said_and_kept() {
     let (mut s, said) = opened_saying("variable-round-notched-0.73.0.sc");
-    assert!(
-        said.contains("Chamfer1 can't be rebuilt in this version (") && said.contains("cannot keep its size where an edge beside a curved face"),
-        "{said}"
-    );
-    assert!(said.contains("chamfer that edge alone, without its tangent chain, or chamfer before the fillet"), "{said}");
+    assert!(said.contains("Chamfer1 can't be rebuilt in this version (the chamfer is larger than the faces beside its edges allow"), "{said}");
+    assert!(said.contains("the largest distance that fits is 0.087") && said.contains("tangent_chain: false"), "{said}");
     let (kept, faces) = part(&mut s, "Part");
     assert!((kept - 62489.437).abs() < 1e-3, "as saved, {kept}");
     assert_eq!(faces, 12);
