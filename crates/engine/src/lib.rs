@@ -2418,6 +2418,8 @@ pub struct Session {
     /// Whether each pattern and mirror makes its copies, for the welds that go along with them (W59).
     copies_made: cmd::weld_along::CopiesMade,
     occurrence_visibility_cache: std::sync::Mutex<Option<occurrences::VisibilityCache>>,
+    /// Extrude asks for the same visible targets several times per frame.
+    shown_scope_cache: std::sync::Mutex<Option<Box<cmd::ShownScope>>>,
     /// How opaque each body is drawn ([`Session::display_opacity`]): asked of every body several
     /// times a frame.
     opacity_cache: std::sync::Mutex<Option<occurrences::OpacityCache>>,
@@ -2596,6 +2598,8 @@ pub struct Session {
     pub camera: Option<solidcraft_viewport::Camera>,
     /// The host viewport's up axis, used for camera requests in world coordinates.
     pub view_up_axis: solidcraft_viewport::UpAxis,
+    /// The deepest open History folder at the marker, supplied by the view for new features.
+    open_history_folder: Option<solidcraft_doc::ids::ObjectId>,
     /// The explicit render camera set by `render.camera.set`, `render.camera.fit`, or
     /// `render.settings.apply`, retained after the desktop viewport consumes `camera`.
     pub render_camera: Option<solidcraft_viewport::Camera>,
@@ -3890,6 +3894,7 @@ impl Session {
             names_in_file: None,
             noted_patterns: Default::default(),
             occurrence_visibility_cache: Default::default(),
+            shown_scope_cache: Default::default(),
             opacity_cache: Default::default(),
             opacity_base: Default::default(),
             disabled_cache: Default::default(),
@@ -3961,6 +3966,7 @@ impl Session {
             visibility,
             camera: None,
             view_up_axis: Default::default(),
+            open_history_folder: None,
             render_camera: None,
             render_viewport: None,
             render_jobs: Default::default(),
@@ -4538,6 +4544,9 @@ impl Session {
     fn forget_document_caches(&mut self) {
         self.doc_generation = self.doc_generation.wrapping_add(1);
         self.carried_layout = None;
+        if let Ok(scope) = self.shown_scope_cache.get_mut() {
+            *scope = None;
+        }
         if let Ok(mut index) = self.placement_index_cache.lock() {
             *index = None;
         }
@@ -7850,6 +7859,20 @@ impl Session {
         solidcraft_io::vfs::scoped(within, f)
     }
 
+    /// Set the insertion context on a dialog's scratch session before computing its commands.
+    pub fn set_open_history_folder(&mut self, folder: Option<solidcraft_doc::ids::ObjectId>) {
+        self.open_history_folder = folder;
+    }
+
+    /// Run one command with the view's insertion context. A subsequent command, including
+    /// one issued directly by a script, must not inherit the view's choice.
+    pub fn execute_at_history_marker(&mut self, id: &str, params: &Value, folder: Option<solidcraft_doc::ids::ObjectId>) -> Result<Value> {
+        let previous = std::mem::replace(&mut self.open_history_folder, folder);
+        let result = self.execute(id, params);
+        self.open_history_folder = previous;
+        result
+    }
+
     fn execute_on_its_kernel(&mut self, id: &str, params: &Value) -> Result<Value> {
         if let Some(call) = plugin::resolve_call(self, id, params)? {
             return self.execute("plugin.run", &call);
@@ -9377,6 +9400,7 @@ impl Session {
             names_in_file: None,
             noted_patterns: self.noted_patterns.clone(),
             occurrence_visibility_cache: Default::default(),
+            shown_scope_cache: Default::default(),
             opacity_cache: Default::default(),
             opacity_base: self.visibility.opacity.clone(),
             disabled_cache: Default::default(),
@@ -9441,6 +9465,7 @@ impl Session {
             visibility: self.visibility.clone(),
             camera: self.camera,
             view_up_axis: self.view_up_axis,
+            open_history_folder: self.open_history_folder,
             render_camera: self.render_camera,
             render_viewport: self.render_viewport.clone(),
             render_jobs: self.render_jobs.scratch(),
@@ -9706,6 +9731,7 @@ impl Session {
             names_in_file: None,
             noted_patterns: Default::default(),
             occurrence_visibility_cache: Default::default(),
+            shown_scope_cache: Default::default(),
             opacity_cache: Default::default(),
             opacity_base: Default::default(),
             disabled_cache: Default::default(),
@@ -9770,6 +9796,7 @@ impl Session {
             visibility: Default::default(),
             camera: None,
             view_up_axis: Default::default(),
+            open_history_folder: None,
             render_camera: None,
             render_viewport: None,
             render_jobs: Default::default(),

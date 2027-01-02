@@ -1262,6 +1262,12 @@ impl ModelBody {
         }
     }
 
+    /// Whether the display plan at `q` is made already (tried, at least), so asking for it does not
+    /// plan now: a placed copy's moved plan is its own.
+    pub fn display_plan_made(&self, q: crate::display_quality::DisplayQuality) -> bool {
+        self.plan.get(q.index()).is_some_and(|cell| cell.get().is_some())
+    }
+
     /// Make the display plan at `q` this body is drawn from where it is defined: its own, or a
     /// placed copy's definition's, unmoved. Asked for before [`ModelBody::mesh`] or
     /// [`ModelBody::mesh_in_place`], it has the body planned once: at Normal quality the reference
@@ -6071,6 +6077,15 @@ impl FeatureResult {
         self.state.cut_splits.get(&self.id).map(|split| split.note(&self.state))
     }
 
+    /// How many pieces a cut that split bodies made of them, without the volumes that
+    /// [`FeatureResult::cut_split_note`] measures. `None` when it split none.
+    pub fn cut_split_pieces(&self) -> Option<usize> {
+        if self.skipped || self.error.is_some() {
+            return None;
+        }
+        self.state.cut_splits.get(&self.id).map(|split| split.0.iter().map(|(_, pieces)| pieces.len()).sum())
+    }
+
     /// What the command that made or edited a Cell Grid says of its size: a grid of more than
     /// [`cell_grid::SLOW_CUT_CELLS`] cells takes a while to cut. Not the feature's warning, which stays on its
     /// timeline row until something is changed: nothing is wrong with a large grid (#32143).
@@ -7267,6 +7282,13 @@ fn fingerprint(doc: &Document, prev: u64, f: &Feature, vals: &BTreeMap<String, V
         && crate::project::sketch_curves_unnamed(doc, f.id)
     {
         "sketch-curves-unnamed".hash(&mut h);
+    }
+    // So does a sketch that projects a face by name, once a cut leaves the face in pieces. Such saved
+    // sketches rebuild once (#44656).
+    if let FeatureKind::Sketch { sketch, .. } = &f.kind
+        && crate::project::face_pieces_may_be_read(doc, f.id, sketch)
+    {
+        "projected-face-pieces-44656".hash(&mut h);
     }
     // A plane's offset or origin like `1 - w` reads its bare number in the design's unit, where
     // it read millimetres before #31221: in a design in other units, a saved feature holding such
@@ -36407,12 +36429,60 @@ const TOOL_FACES_ASKED: usize = 8;
 /// tolerance): the boundary of the material is now where it was not, so `new` is not the same
 /// material. `false` proves nothing: the faces asked about lie on `old`'s own faces, or the
 /// kernel places no point.
+///
+/// The faces' edges are asked first ([`a_tool_edge_lies_off`]): a point inside a face takes a
+/// second kernel form of the whole new body, made from its record for this question alone (#33108).
 fn a_tool_face_lies_off(old: &Body, new: &ModelBody) -> bool {
     use kernel::PointClass as P;
-    faces_from_tools(new).is_some_and(|faces| {
-        faces
-            .take(TOOL_FACES_ASKED)
-            .any(|fi| new.body.point_inside_face(fi).and_then(|p| old.classify_point(p)).is_ok_and(|class| matches!(class, P::Inside | P::Outside)))
+    let Some(faces) = faces_from_tools(new) else { return false };
+    let faces: Vec<usize> = faces.take(TOOL_FACES_ASKED).collect();
+    a_tool_edge_lies_off(old, &new.body, &faces)
+        || faces.iter().any(|&fi| {
+            #[cfg(test)]
+            cost_tests::count(|c| c.tool_face_points += 1);
+            new.body.point_inside_face(fi).and_then(|p| old.classify_point(p)).is_ok_and(|class| matches!(class, P::Inside | P::Outside))
+        })
+}
+
+/// The most edges [`a_tool_edge_lies_off`] asks about.
+const TOOL_EDGES_ASKED: usize = 8;
+
+/// How far round an edge's middle [`a_tool_edge_lies_off`] looks, in tolerances.
+const TOOL_EDGE_REACH: f64 = 10.0;
+
+/// Whether an edge of one of `faces` of `new` runs clear of the boundary of `old`, well inside its
+/// material or well outside it. The edge lies on the boundary of `new`, so that boundary is now
+/// where it was not ([`a_tool_face_lies_off`]).
+///
+/// An edge may lie off its faces by its tolerance, so its middle alone does not prove it: on a wall
+/// of `old` it could be read to one side of the wall. The points [`TOOL_EDGE_REACH`] tolerances
+/// from it along each axis must be on the same side too. A wall that passes within a tolerance of
+/// the middle has points of both sides among them. `false` proves nothing.
+fn a_tool_edge_lies_off(old: &Body, new: &Body, faces: &[usize]) -> bool {
+    use kernel::PointClass as P;
+    if old.is_mesh() || new.is_mesh() || old.held_body().is_some() || new.held_body().is_some() {
+        return false;
+    }
+    let topology = new.topology();
+    let mut edges: Vec<usize> = Vec::new();
+    for lp in faces.iter().filter_map(|&fi| topology.face_loops(fi)).flatten() {
+        let kernel::topology::TopoLoop::Edges(of_loop) = lp else { continue };
+        for (e, _) in of_loop {
+            if !edges.contains(&(e as usize)) {
+                edges.push(e as usize);
+            }
+        }
+    }
+    let mut points = old.queries();
+    edges.into_iter().take(TOOL_EDGES_ASKED).any(|e| {
+        let (Some(tolerance), Ok(Some(middle))) = (new.edge_tolerance(e), kernel::edge_middle(new, e)) else { return false };
+        let reach = TOOL_EDGE_REACH * tolerance.max(new.tolerance()).max(old.tolerance());
+        let Ok(side) = points.classify_point(middle) else { return false };
+        matches!(side, P::Inside | P::Outside)
+            && [Vec3::X, Vec3::Y, Vec3::Z]
+                .into_iter()
+                .flat_map(|axis| [middle + axis * reach, middle - axis * reach])
+                .all(|p| points.classify_point(p).is_ok_and(|class| class == side))
     })
 }
 
